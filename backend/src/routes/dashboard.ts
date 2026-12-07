@@ -12,6 +12,12 @@ import {
 } from '../middleware/auth'
 import { createRateLimiter } from '../middleware/rateLimit'
 import { getPlatformSetting, placeBidAtomic, syncAuctionLifecycle } from '../services/auctionEngine'
+import {
+  DOCUMENT_RECOVERY_TTL_MS,
+  purgeExpiredSoftDeletedAssets,
+  resolveUploadDiskPath,
+  unlinkUploadIfPresent,
+} from '../services/documentRecoveryService'
 import { createNotification, notifyAdmins } from '../services/notificationService'
 import {
   authorizeOrChargePayment,
@@ -398,6 +404,7 @@ router.get('/businesses/:id', (req, res) => {
   }
 
   const db = getDb()
+  purgeExpiredSoftDeletedAssets(db)
   const business = db
     .prepare(`
       SELECT b.*, i.name AS industry_name, c.name AS category_name,
@@ -413,7 +420,7 @@ router.get('/businesses/:id', (req, res) => {
     .get(req.params.id)
 
   const documents = db
-    .prepare('SELECT * FROM business_documents WHERE business_id = ? ORDER BY created_at DESC')
+    .prepare('SELECT * FROM business_documents WHERE business_id = ? AND deleted_at IS NULL ORDER BY created_at DESC')
     .all(req.params.id)
 
   const members = db
@@ -644,6 +651,7 @@ router.post(
 router.delete('/businesses/:id/documents/:docId', (req, res) => {
   const businessId = String(req.params.id || '')
   const docId = String(req.params.docId || '')
+  const permanent = String(req.query.permanent || 'false').toLowerCase() === 'true'
   const role = userHasBusinessPermission(req.authUser!.id, businessId, ['OWNER', 'BUSINESS_ADMIN'])
   if (!role) {
     res.status(403).json({ error: 'Only Owner or Business Admin can remove verification documents.' })
@@ -651,9 +659,12 @@ router.delete('/businesses/:id/documents/:docId', (req, res) => {
   }
 
   const db = getDb()
+  purgeExpiredSoftDeletedAssets(db)
   const doc = db
-    .prepare('SELECT id, business_id, storage_path, review_status FROM business_documents WHERE id = ? AND business_id = ?')
-    .get(docId, businessId) as { id: string; business_id: string; storage_path: string; review_status: string } | undefined
+    .prepare('SELECT id, business_id, storage_path, review_status, deleted_at FROM business_documents WHERE id = ? AND business_id = ?')
+    .get(docId, businessId) as
+    | { id: string; business_id: string; storage_path: string; review_status: string; deleted_at: string | null }
+    | undefined
 
   if (!doc) {
     res.status(404).json({ error: 'Verification document not found.' })
@@ -664,19 +675,64 @@ router.delete('/businesses/:id/documents/:docId', (req, res) => {
     return
   }
 
-  db.prepare('DELETE FROM business_documents WHERE id = ?').run(doc.id)
+  if (permanent) {
+    db.prepare('DELETE FROM business_documents WHERE id = ?').run(doc.id)
+    unlinkUploadIfPresent(doc.storage_path, 'documents')
+    res.json({ ok: true, permanent: true, deletedId: doc.id })
+    return
+  }
+
+  const now = new Date()
+  const nowIso = now.toISOString()
+  const expiresAt = new Date(now.getTime() + DOCUMENT_RECOVERY_TTL_MS).toISOString()
+
+  db.prepare(`
+    UPDATE business_documents
+    SET deleted_at = COALESCE(deleted_at, ?), delete_expires_at = ?
+    WHERE id = ?
+  `).run(nowIso, expiresAt, doc.id)
+
+  res.json({
+    ok: true,
+    softDeleted: true,
+    deletedId: doc.id,
+    deletedAt: doc.deleted_at || nowIso,
+    expiresAt,
+  })
+})
+
+router.post('/businesses/:id/documents/:docId/restore', (req, res) => {
+  const businessId = String(req.params.id || '')
+  const docId = String(req.params.docId || '')
+  const role = userHasBusinessPermission(req.authUser!.id, businessId, ['OWNER', 'BUSINESS_ADMIN'])
+  if (!role) {
+    res.status(403).json({ error: 'Only Owner or Business Admin can restore verification documents.' })
+    return
+  }
+
+  const db = getDb()
+  purgeExpiredSoftDeletedAssets(db)
+
+  const doc = db
+    .prepare('SELECT * FROM business_documents WHERE id = ? AND business_id = ?')
+    .get(docId, businessId) as Record<string, any> | undefined
+
+  if (!doc) {
+    res.status(404).json({ error: 'Deleted document recovery window expired or document was not found.' })
+    return
+  }
 
   if (doc.storage_path?.startsWith('/uploads/documents/')) {
-    const fileBase = path.basename(doc.storage_path)
-    const fullPath = path.join(env.uploadDir, 'documents', fileBase)
-    try {
-      if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath)
-    } catch {
-      // Ignore cleanup failures after DB deletion.
+    const diskPath = resolveUploadDiskPath(doc.storage_path, 'documents')
+    if (!diskPath || !fs.existsSync(diskPath)) {
+      res.status(410).json({ error: 'Original uploaded document file is no longer available on storage.' })
+      return
     }
   }
 
-  res.json({ ok: true, deletedId: doc.id })
+  db.prepare('UPDATE business_documents SET deleted_at = NULL, delete_expires_at = NULL WHERE id = ?').run(doc.id)
+  const restored = db.prepare('SELECT * FROM business_documents WHERE id = ?').get(doc.id)
+  res.json({ ok: true, document: restored })
 })
 
 router.post(
@@ -843,26 +899,98 @@ router.delete('/businesses/:id/media/:kind', (req, res) => {
   }
 
   const db = getDb()
+  purgeExpiredSoftDeletedAssets(db)
   const col = kind === 'logo' ? 'logo_url' : 'cover_url'
+  const permanent = String(req.query.permanent || 'false').toLowerCase() === 'true'
   const existing = db.prepare(`SELECT ${col} AS url FROM businesses WHERE id = ?`).get(businessId) as
     | { url?: string }
     | undefined
+  const previousDeleted = db
+    .prepare('SELECT id, url FROM soft_deleted_media WHERE business_id = ? AND kind = ?')
+    .get(businessId, kind) as { id: string; url: string } | undefined
 
-  db.prepare(`UPDATE businesses SET ${col} = '', updated_at = ? WHERE id = ?`).run(
-    new Date().toISOString(),
-    businessId,
-  )
+  if (permanent) {
+    db.prepare(`UPDATE businesses SET ${col} = '', updated_at = ? WHERE id = ?`).run(
+      new Date().toISOString(),
+      businessId,
+    )
+    db.prepare('DELETE FROM soft_deleted_media WHERE business_id = ? AND kind = ?').run(businessId, kind)
+    if (existing?.url) unlinkUploadIfPresent(existing.url, folder)
+    if (previousDeleted?.url && previousDeleted.url !== existing?.url) {
+      unlinkUploadIfPresent(previousDeleted.url, folder)
+    }
+    res.json({ ok: true, permanent: true })
+    return
+  }
 
-  if (existing?.url && existing.url.startsWith(expectedPrefix)) {
-    const fullPath = path.join(env.uploadDir, folder, path.basename(existing.url))
-    try {
-      if (fs.existsSync(fullPath)) fs.unlinkSync(fullPath)
-    } catch {
-      // Ignore file unlink failure.
+  const now = new Date()
+  const nowIso = now.toISOString()
+  const expiresAt = new Date(now.getTime() + DOCUMENT_RECOVERY_TTL_MS).toISOString()
+
+  if (existing?.url) {
+    if (previousDeleted?.url && previousDeleted.url !== existing.url) {
+      unlinkUploadIfPresent(previousDeleted.url, folder)
+    }
+    db.prepare(`
+      INSERT INTO soft_deleted_media (id, business_id, kind, url, deleted_at, expires_at)
+      VALUES (?, ?, ?, ?, ?, ?)
+      ON CONFLICT(business_id, kind) DO UPDATE SET
+        url = excluded.url,
+        deleted_at = excluded.deleted_at,
+        expires_at = excluded.expires_at
+    `).run(crypto.randomUUID(), businessId, kind, existing.url, nowIso, expiresAt)
+  }
+
+  db.prepare(`UPDATE businesses SET ${col} = '', updated_at = ? WHERE id = ?`).run(nowIso, businessId)
+
+  res.json({ ok: true, softDeleted: true, deletedAt: nowIso, expiresAt })
+})
+
+router.post('/businesses/:id/media/:kind/restore', (req, res) => {
+  const businessId = String(req.params.id || '')
+  const kind = String(req.params.kind || '').toLowerCase()
+  if (kind !== 'logo' && kind !== 'cover') {
+    res.status(400).json({ error: 'Media kind must be logo or cover.' })
+    return
+  }
+
+  const role = userHasBusinessPermission(req.authUser!.id, businessId, ['OWNER', 'BUSINESS_ADMIN'])
+  if (!role) {
+    res.status(403).json({ error: 'Only Owner or Business Admin can restore brand assets.' })
+    return
+  }
+
+  const db = getDb()
+  purgeExpiredSoftDeletedAssets(db)
+
+  const entry = db
+    .prepare('SELECT id, url FROM soft_deleted_media WHERE business_id = ? AND kind = ?')
+    .get(businessId, kind) as { id: string; url: string } | undefined
+
+  if (!entry) {
+    res.status(404).json({ error: 'Deleted brand asset recovery window expired or record was not found.' })
+    return
+  }
+
+  const folder = kind === 'logo' ? 'logos' : 'covers'
+  if (entry.url.startsWith(`/uploads/${folder}/`)) {
+    const diskPath = resolveUploadDiskPath(entry.url, folder)
+    if (!diskPath || !fs.existsSync(diskPath)) {
+      res.status(410).json({ error: 'Original uploaded brand asset is no longer available on storage.' })
+      return
     }
   }
 
-  res.json({ ok: true })
+  const col = kind === 'logo' ? 'logo_url' : 'cover_url'
+  db.prepare(`UPDATE businesses SET ${col} = ?, updated_at = ? WHERE id = ?`).run(
+    entry.url,
+    new Date().toISOString(),
+    businessId,
+  )
+  db.prepare('DELETE FROM soft_deleted_media WHERE id = ?').run(entry.id)
+
+  const business = db.prepare('SELECT * FROM businesses WHERE id = ?').get(businessId)
+  res.json({ ok: true, committedUrl: entry.url, business })
 })
 
 router.post('/businesses/:id/submit-verification', (req, res) => {

@@ -250,10 +250,52 @@ export function commitBusinessMedia(businessId: string, kind: 'logo' | 'cover', 
   )
 }
 
-export function removeBusinessMedia(businessId: string, kind: 'logo' | 'cover', stagedUrl?: string) {
-  const qs = stagedUrl ? `?stagedUrl=${encodeURIComponent(stagedUrl)}` : ''
-  return apiRequest<{ ok: boolean }>(
+export function removeBusinessMedia(
+  businessId: string,
+  kind: 'logo' | 'cover',
+  stagedUrl?: string,
+  permanent = false,
+) {
+  const params = new URLSearchParams()
+  if (stagedUrl) params.set('stagedUrl', stagedUrl)
+  if (permanent) params.set('permanent', 'true')
+  const qs = params.toString() ? `?${params.toString()}` : ''
+  return apiRequest<{ ok: boolean; softDeleted?: boolean; permanent?: boolean; deletedAt?: string; expiresAt?: string }>(
     `/api/dashboard/businesses/${encodeURIComponent(businessId)}/media/${kind}${qs}`,
     { method: 'DELETE' },
+  )
+}
+
+export function restoreBusinessMedia(businessId: string, kind: 'logo' | 'cover') {
+  return apiRequest<{ ok: boolean; committedUrl: string; business: any }>(
+    `/api/dashboard/businesses/${encodeURIComponent(businessId)}/media/${kind}/restore`,
+    { method: 'POST', body: JSON.stringify({}) },
+  )
+}
+
+export function softRemoveBusinessDocument(businessId: string, docId: string) {
+  return apiRequest<{
+    ok: boolean
+    softDeleted?: boolean
+    deletedId: string
+    deletedAt?: string
+    expiresAt?: string
+  }>(
+    `/api/dashboard/businesses/${encodeURIComponent(businessId)}/documents/${encodeURIComponent(docId)}`,
+    { method: 'DELETE' },
+  )
+}
+
+export function permanentlyDeleteBusinessDocument(businessId: string, docId: string) {
+  return apiRequest<{ ok: boolean; permanent: boolean; deletedId: string }>(
+    `/api/dashboard/businesses/${encodeURIComponent(businessId)}/documents/${encodeURIComponent(docId)}?permanent=true`,
+    { method: 'DELETE' },
+  )
+}
+
+export function restoreBusinessDocument(businessId: string, docId: string) {
+  return apiRequest<{ ok: boolean; document: StoredBusinessDocument }>(
+    `/api/dashboard/businesses/${encodeURIComponent(businessId)}/documents/${encodeURIComponent(docId)}/restore`,
+    { method: 'POST', body: JSON.stringify({}) },
   )
 }

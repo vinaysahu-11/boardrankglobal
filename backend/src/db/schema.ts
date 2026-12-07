@@ -174,7 +174,19 @@ export function initializeSchema(db: DatabaseSync): void {
       reviewer_user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
       review_notes TEXT NOT NULL DEFAULT '',
       reviewed_at TEXT,
+      deleted_at TEXT DEFAULT NULL,
+      delete_expires_at TEXT DEFAULT NULL,
       created_at TEXT NOT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS soft_deleted_media (
+      id TEXT PRIMARY KEY,
+      business_id TEXT NOT NULL REFERENCES businesses(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL CHECK (kind IN ('logo', 'cover')),
+      url TEXT NOT NULL,
+      deleted_at TEXT NOT NULL,
+      expires_at TEXT NOT NULL,
+      UNIQUE (business_id, kind)
     );
 
     CREATE TABLE IF NOT EXISTS auctions (
@@ -492,4 +504,17 @@ export function initializeSchema(db: DatabaseSync): void {
     CREATE INDEX IF NOT EXISTS idx_analytics_business ON analytics_events(business_id, event_type, created_at DESC);
     CREATE INDEX IF NOT EXISTS idx_audit_logs_time ON audit_logs(created_at DESC);
   `)
+
+  // Idempotent column migration for existing SQLite databases created before soft-delete support.
+  const docColumns = db.prepare('PRAGMA table_info(business_documents)').all() as Array<{ name: string }>
+  const columnNames = new Set(docColumns.map((col) => col.name))
+  if (!columnNames.has('deleted_at')) {
+    db.exec('ALTER TABLE business_documents ADD COLUMN deleted_at TEXT DEFAULT NULL')
+  }
+  if (!columnNames.has('delete_expires_at')) {
+    db.exec('ALTER TABLE business_documents ADD COLUMN delete_expires_at TEXT DEFAULT NULL')
+  }
+  db.exec(
+    'CREATE INDEX IF NOT EXISTS idx_business_documents_active ON business_documents(business_id, deleted_at, created_at DESC);',
+  )
 }

@@ -1,15 +1,23 @@
 import { AnimatePresence, motion } from 'framer-motion'
 import { useCallback, useEffect, useId, useMemo, useRef, useState, type ChangeEvent, type DragEvent } from 'react'
 import {
-  apiRequest,
   commitBusinessMedia,
+  permanentlyDeleteBusinessDocument,
   removeBusinessMedia,
   resolveApiUrl,
+  restoreBusinessDocument,
+  restoreBusinessMedia,
+  softRemoveBusinessDocument,
   uploadBusinessDocumentWithProgress,
   uploadBusinessMediaWithProgress,
   type StoredBusinessDocument,
   type StoredBusinessMedia,
 } from '../../lib/api'
+import {
+  BRGCertificateShredderTheater,
+  type ShredderDocumentSnapshot,
+  type ShredderPhase,
+} from './BRGCertificateShredderTheater'
 import './BRGCertificateUpload.css'
 import { formatBytes, renderPdfFirstPagePreview } from './pdfPreview'
 
@@ -25,6 +33,9 @@ export type UploadStage =
   | 'stage2_folder_open'
   | 'stage2_inserting'
   | 'stage2_stored'
+  | 'stage2_shredding'
+  | 'stage2_removed'
+  | 'stage2_restoring'
   | 'error'
 
 const DEFAULT_DOCUMENT_TYPES = [
@@ -45,6 +56,18 @@ interface PreviewAsset {
   previewUrl: string | null
   pageCount: number | null
   dimensions?: string | null
+}
+
+interface RecoverableDocumentState {
+  selectedFile: File | null
+  previewAsset: PreviewAsset | null
+  storedDoc: StoredBusinessDocument | null
+  stagedMedia: StoredBusinessMedia | null
+  committedMediaUrl: string | null
+  categoryLabel: string
+  objectUrl: string | null
+  shredderSnapshot: ShredderDocumentSnapshot
+  expiresAt: string | null
 }
 
 type ValidationResult =
@@ -223,6 +246,13 @@ export function BRGCertificateUpload({
   const [committing, setCommitting] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [removing, setRemoving] = useState(false)
+  const [restoring, setRestoring] = useState(false)
+  const [shredderPhase, setShredderPhase] = useState<ShredderPhase>('entering')
+  const [recoverableDoc, setRecoverableDoc] = useState<RecoverableDocumentState | null>(null)
+  const [restoredNotice, setRestoredNotice] = useState(false)
+  const [confirmPermanentDelete, setConfirmPermanentDelete] = useState(false)
+  const [permanentDeleting, setPermanentDeleting] = useState(false)
+  const [recoveryExpired, setRecoveryExpired] = useState(false)
   const [showInspectModal, setShowInspectModal] = useState(false)
 
   const categoryLabel =
@@ -300,6 +330,10 @@ export function BRGCertificateUpload({
       revokePreviewUrl()
 
       setErrorMessage(null)
+      setRecoverableDoc(null)
+      setRestoredNotice(false)
+      setConfirmPermanentDelete(false)
+      setRecoveryExpired(false)
       setSelectedFile(file)
       setStoredDoc(null)
       setStagedMedia(null)
@@ -527,6 +561,13 @@ export function BRGCertificateUpload({
     setStoredDoc(null)
     setStagedMedia(null)
     setCommittedMediaUrl(null)
+    setRecoverableDoc(null)
+    setRestoredNotice(false)
+    setConfirmPermanentDelete(false)
+    setRecoveryExpired(false)
+    setRemoving(false)
+    setRestoring(false)
+    setPermanentDeleting(false)
     setVisualProgress(0)
     setErrorMessage(null)
     setShowInspectModal(false)
@@ -560,42 +601,287 @@ export function BRGCertificateUpload({
     handleReset()
   }
 
-  const handleRemoveUploaded = async () => {
-    setRemoving(true)
-    setErrorMessage(null)
-    try {
-      if (isBrandMode) {
-        await removeBusinessMedia(businessId, mediaKind)
-        onMediaRemoved?.()
-        handleReset()
-      } else if (storedDoc) {
-        await apiRequest(
-          `/api/dashboard/businesses/${encodeURIComponent(businessId)}/documents/${encodeURIComponent(storedDoc.id)}`,
-          { method: 'DELETE' },
-        )
-        onDocumentRemoved?.(storedDoc.id)
-        handleReset()
-      } else {
-        handleReset()
+  useEffect(() => {
+    if (!recoverableDoc?.expiresAt) return
+    const msLeft = Math.max(0, new Date(recoverableDoc.expiresAt).getTime() - Date.now())
+    const timer = window.setTimeout(() => {
+      setRecoveryExpired(true)
+    }, msLeft)
+    return () => window.clearTimeout(timer)
+  }, [recoverableDoc?.expiresAt])
+
+  const beginShredderRemoval = useCallback(
+    async (snapshotOverride?: {
+      selectedFile: File | null
+      previewAsset: PreviewAsset | null
+      storedDoc: StoredBusinessDocument | null
+      stagedMedia: StoredBusinessMedia | null
+      committedMediaUrl: string | null
+      displayName: string
+      displaySize: string
+      docBadgeLabel: string
+      isPdfDoc: boolean
+      previewImgSrc: string | null
+    }) => {
+      if (removing || restoring || permanentDeleting || disabled) return
+
+      const activeFile = snapshotOverride ? snapshotOverride.selectedFile : selectedFile
+      const activePreview = snapshotOverride ? snapshotOverride.previewAsset : previewAsset
+      const activeDoc = snapshotOverride ? snapshotOverride.storedDoc : storedDoc
+      const activeStagedMedia = snapshotOverride ? snapshotOverride.stagedMedia : stagedMedia
+      const activeCommittedUrl = snapshotOverride ? snapshotOverride.committedMediaUrl : committedMediaUrl
+
+      const activeBadge =
+        snapshotOverride?.docBadgeLabel ||
+        activePreview?.badge ||
+        (activeFile
+          ? getFileExtension(activeFile.name).slice(1).toUpperCase() || (isBrandMode ? 'IMG' : 'PDF')
+          : isBrandMode
+            ? 'IMG'
+            : 'PDF')
+      const activeIsPdf = snapshotOverride ? snapshotOverride.isPdfDoc : activePreview?.kind === 'pdf'
+      const activeName =
+        snapshotOverride?.displayName ||
+        activeDoc?.file_name ||
+        activeStagedMedia?.file_name ||
+        activeFile?.name ||
+        (activeCommittedUrl ? activeCommittedUrl.split('/').pop() || 'brand-asset' : 'certificate.pdf')
+      const rawBytes = activeDoc?.file_size || activeStagedMedia?.file_size || activeFile?.size || 0
+      const activeSize = snapshotOverride?.displaySize || (rawBytes > 0 ? formatBytes(rawBytes) : 'Saved Asset')
+      const activeUrl =
+        snapshotOverride?.previewImgSrc ??
+        (activePreview?.previewUrl ||
+          (!activeIsPdf &&
+          (activeDoc?.storage_path || activeCommittedUrl || activeStagedMedia?.url)
+            ? resolveApiUrl(activeDoc?.storage_path || activeCommittedUrl || activeStagedMedia?.url || '')
+            : null))
+
+      const snapshot: RecoverableDocumentState = {
+        selectedFile: activeFile,
+        previewAsset: activePreview,
+        storedDoc: activeDoc,
+        stagedMedia: activeStagedMedia,
+        committedMediaUrl: activeCommittedUrl,
+        categoryLabel,
+        objectUrl: objectUrlRef.current,
+        expiresAt: null,
+        shredderSnapshot: {
+          displayName: activeName,
+          displaySize: activeSize,
+          categoryLabel,
+          docBadgeLabel: activeBadge,
+          isPdfDoc: activeIsPdf,
+          isBrandMode,
+          isLogoMode: mode === 'logo',
+          previewImgSrc: activeUrl,
+          pageCount: activePreview?.pageCount ?? null,
+        },
       }
+
+      clearScheduledTimers()
+      setShowInspectModal(false)
+      setErrorMessage(null)
+      setRestoredNotice(false)
+      setConfirmPermanentDelete(false)
+      setRecoveryExpired(false)
+      setRecoverableDoc(snapshot)
+      setRemoving(true)
+      setStage('stage2_shredding')
+      setShredderPhase('entering')
+
+      const prefersReduced =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+
+      const finalizeSoftDeleteOnBackend = async () => {
+        let expiresAt: string | null = null
+        if (isBrandMode) {
+          const res = await removeBusinessMedia(businessId, mediaKind)
+          expiresAt = res.expiresAt || null
+        } else if (activeDoc) {
+          const res = await softRemoveBusinessDocument(businessId, activeDoc.id)
+          expiresAt = res.expiresAt || null
+        }
+
+        // Preserve objectUrl inside recoverableDoc so Undo restores the exact original preview.
+        objectUrlRef.current = null
+        setSelectedFile(null)
+        setPreviewAsset(null)
+        setStoredDoc(null)
+        setStagedMedia(null)
+        setCommittedMediaUrl(null)
+        setRecoverableDoc((prev) => (prev ? { ...prev, expiresAt } : prev))
+
+        if (isBrandMode) {
+          onMediaRemoved?.()
+        } else if (activeDoc) {
+          onDocumentRemoved?.(activeDoc.id)
+        }
+
+        setShredderPhase('removed')
+        setStage('stage2_removed')
+        setRemoving(false)
+      }
+
+      if (prefersReduced) {
+        scheduleTimeout(() => {
+          void finalizeSoftDeleteOnBackend().catch((err: any) => {
+            setErrorMessage(err?.message || 'Unable to remove stored file.')
+            setRemoving(false)
+            setRecoverableDoc(null)
+            setStage(snapshotOverride ? 'idle' : 'stage2_stored')
+          })
+        }, 180)
+        return
+      }
+
+      scheduleTimeout(() => setShredderPhase('cutting'), 520)
+      scheduleTimeout(() => setShredderPhase('dumping'), 1480)
+      scheduleTimeout(() => setShredderPhase('closing_bin'), 2280)
+      scheduleTimeout(() => {
+        void finalizeSoftDeleteOnBackend().catch((err: any) => {
+          setErrorMessage(err?.message || 'Unable to remove stored file.')
+          setRemoving(false)
+          setRecoverableDoc(null)
+          setStage(snapshotOverride ? 'idle' : 'stage2_stored')
+        })
+      }, 2680)
+    },
+    [
+      businessId,
+      categoryLabel,
+      clearScheduledTimers,
+      committedMediaUrl,
+      disabled,
+      isBrandMode,
+      mediaKind,
+      mode,
+      onDocumentRemoved,
+      onMediaRemoved,
+      permanentDeleting,
+      previewAsset,
+      removing,
+      restoring,
+      scheduleTimeout,
+      selectedFile,
+      stagedMedia,
+      storedDoc,
+    ],
+  )
+
+  const handleRemoveUploaded = () => {
+    void beginShredderRemoval()
+  }
+
+  const handleRemoveExistingSavedMedia = () => {
+    if (!isBrandMode || !existingAssetUrl) return
+    const assetName = existingAssetUrl.split('/').pop() || (mode === 'logo' ? 'company-logo.png' : 'company-banner.png')
+    const ext = getFileExtension(assetName).slice(1).toUpperCase()
+    const badge: PreviewAsset['badge'] =
+      ext === 'JPG' || ext === 'JPEG' || ext === 'WEBP' ? ext : 'PNG'
+
+    setCommittedMediaUrl(existingAssetUrl)
+    void beginShredderRemoval({
+      selectedFile: null,
+      previewAsset: {
+        kind: 'image',
+        badge,
+        previewUrl: resolveApiUrl(existingAssetUrl),
+        pageCount: null,
+      },
+      storedDoc: null,
+      stagedMedia: null,
+      committedMediaUrl: existingAssetUrl,
+      displayName: assetName,
+      displaySize: 'Published Asset',
+      docBadgeLabel: badge,
+      isPdfDoc: false,
+      previewImgSrc: resolveApiUrl(existingAssetUrl),
+    })
+  }
+
+  const handleUndoRemove = async () => {
+    if (stage !== 'stage2_removed' || !recoverableDoc || restoring || removing || permanentDeleting || disabled || recoveryExpired) {
+      return
+    }
+
+    clearScheduledTimers()
+    setRestoring(true)
+    setConfirmPermanentDelete(false)
+    setErrorMessage(null)
+    setStage('stage2_restoring')
+    setShredderPhase('undo_open')
+
+    try {
+      let restoredDoc: StoredBusinessDocument | null = recoverableDoc.storedDoc
+      let restoredMediaUrl: string | null = recoverableDoc.committedMediaUrl
+
+      if (isBrandMode) {
+        const res = await restoreBusinessMedia(businessId, mediaKind)
+        restoredMediaUrl = res.committedUrl
+      } else if (recoverableDoc.storedDoc) {
+        const res = await restoreBusinessDocument(businessId, recoverableDoc.storedDoc.id)
+        restoredDoc = res.document
+      }
+
+      const prefersReduced =
+        typeof window !== 'undefined' &&
+        window.matchMedia?.('(prefers-reduced-motion: reduce)').matches
+
+      const finishRestore = () => {
+        objectUrlRef.current = recoverableDoc.objectUrl
+        setSelectedFile(recoverableDoc.selectedFile)
+        setPreviewAsset(recoverableDoc.previewAsset)
+        setStoredDoc(restoredDoc)
+        setStagedMedia(recoverableDoc.stagedMedia)
+        setCommittedMediaUrl(restoredMediaUrl)
+        setRecoverableDoc(null)
+        setRestoredNotice(true)
+        setRestoring(false)
+        setStage('stage2_stored')
+
+        if (isBrandMode && restoredMediaUrl) {
+          onMediaCommitted?.(restoredMediaUrl)
+        } else if (restoredDoc) {
+          onDocumentStored?.(restoredDoc)
+        }
+      }
+
+      if (prefersReduced) {
+        scheduleTimeout(finishRestore, 180)
+        return
+      }
+
+      scheduleTimeout(() => setShredderPhase('undo_rise'), 380)
+      scheduleTimeout(() => setShredderPhase('undo_reconstruct'), 1160)
+      scheduleTimeout(() => setShredderPhase('undo_exit'), 1940)
+      scheduleTimeout(finishRestore, 2400)
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Unable to remove stored file.')
-    } finally {
-      setRemoving(false)
+      setErrorMessage(err?.message || 'Unable to restore removed document.')
+      setRestoring(false)
+      setShredderPhase('removed')
+      setStage('stage2_removed')
     }
   }
 
-  const handleRemoveExistingSavedMedia = async () => {
-    if (!isBrandMode) return
-    setRemoving(true)
+  const handlePermanentDelete = async () => {
+    if (!recoverableDoc || permanentDeleting || restoring || removing) return
+    setPermanentDeleting(true)
     setErrorMessage(null)
     try {
-      await removeBusinessMedia(businessId, mediaKind)
-      onMediaRemoved?.()
+      if (isBrandMode) {
+        await removeBusinessMedia(businessId, mediaKind, undefined, true)
+      } else if (recoverableDoc.storedDoc) {
+        await permanentlyDeleteBusinessDocument(businessId, recoverableDoc.storedDoc.id)
+      }
+      if (recoverableDoc.objectUrl) {
+        URL.revokeObjectURL(recoverableDoc.objectUrl)
+      }
+      handleReset()
     } catch (err: any) {
-      setErrorMessage(err?.message || 'Unable to remove saved brand image.')
+      setErrorMessage(err?.message || 'Unable to permanently delete document.')
     } finally {
-      setRemoving(false)
+      setPermanentDeleting(false)
     }
   }
 
@@ -660,13 +946,24 @@ export function BRGCertificateUpload({
     stage === 'stage2_folder_open' ||
     stage === 'stage2_inserting' ||
     stage === 'stage2_stored'
+  const isShredderStage =
+    stage === 'stage2_shredding' ||
+    stage === 'stage2_removed' ||
+    stage === 'stage2_restoring'
+  const isActionBusy =
+    removing || restoring || permanentDeleting || stage === 'stage2_shredding' || stage === 'stage2_restoring'
 
   const docBadgeLabel =
     previewAsset?.badge ||
     (selectedFile ? getFileExtension(selectedFile.name).slice(1).toUpperCase() || (isBrandMode ? 'IMG' : 'PDF') : isBrandMode ? 'PNG' : 'PDF')
   const isPdfDoc = previewAsset?.kind === 'pdf'
-  const displayName = storedDoc?.file_name || stagedMedia?.file_name || selectedFile?.name || 'certificate.pdf'
-  const displaySize = formatBytes(storedDoc?.file_size || stagedMedia?.file_size || selectedFile?.size || 0)
+  const displayName =
+    storedDoc?.file_name ||
+    stagedMedia?.file_name ||
+    selectedFile?.name ||
+    (committedMediaUrl ? committedMediaUrl.split('/').pop() || 'brand-asset' : 'certificate.pdf')
+  const rawDisplayBytes = storedDoc?.file_size || stagedMedia?.file_size || selectedFile?.size || 0
+  const displaySize = rawDisplayBytes > 0 ? formatBytes(rawDisplayBytes) : 'Saved Asset'
   const serverPreviewUrl = storedDoc?.storage_path
     ? resolveApiUrl(storedDoc.storage_path)
     : committedMediaUrl
@@ -685,7 +982,7 @@ export function BRGCertificateUpload({
     'brg-cert-stage',
     stage === 'dragover' ? 'is-dragover' : '',
     isBrandMode && isStageOne ? 'is-compact' : '',
-    isStageTwo ? 'is-stage2' : '',
+    isStageTwo || isShredderStage ? 'is-stage2' : '',
   ]
     .filter(Boolean)
     .join(' ')
@@ -700,7 +997,7 @@ export function BRGCertificateUpload({
               id={`doc-type-${clipId}`}
               className="brg-select"
               value={selectedDocType}
-              disabled={disabled || stage === 'uploading' || stage === 'completing_pill' || stage === 'stage2_certificate' || stage === 'stage2_folder_open' || stage === 'stage2_inserting'}
+              disabled={disabled || isActionBusy || stage === 'uploading' || stage === 'completing_pill' || stage === 'stage2_certificate' || stage === 'stage2_folder_open' || stage === 'stage2_inserting'}
               onChange={(e) => setSelectedDocType(e.target.value)}
             >
               {DEFAULT_DOCUMENT_TYPES.map((typeName) => (
@@ -716,7 +1013,7 @@ export function BRGCertificateUpload({
                 className="brg-input"
                 placeholder="e.g. Board Resolution / ISO Certificate"
                 value={customDocLabel}
-                disabled={disabled || stage === 'uploading'}
+                disabled={disabled || isActionBusy || stage === 'uploading'}
                 onChange={(e) => setCustomDocLabel(e.target.value)}
               />
             </div>
@@ -751,8 +1048,8 @@ export function BRGCertificateUpload({
               <button
                 type="button"
                 className="brg-btn brg-btn-danger brg-btn-sm"
-                disabled={removing || disabled}
-                onClick={() => void handleRemoveExistingSavedMedia()}
+                disabled={isActionBusy || disabled}
+                onClick={handleRemoveExistingSavedMedia}
               >
                 {removing ? 'Removing...' : 'Remove'}
               </button>
@@ -1326,6 +1623,13 @@ export function BRGCertificateUpload({
                   animate={{ opacity: 1, y: 0 }}
                   transition={{ duration: 0.45, delay: 0.12, ease: [0.22, 1, 0.36, 1] }}
                 >
+                  {restoredNotice && (
+                    <div className="brg-restored-banner" role="status">
+                      <span aria-hidden="true">✓</span>
+                      <span>Document Restored Successfully</span>
+                    </div>
+                  )}
+
                   <div className="brg-stored-kicker">
                     <span className="brg-stored-dot" />
                     <span>
@@ -1373,7 +1677,7 @@ export function BRGCertificateUpload({
                       type="button"
                       className="brg-btn brg-btn-primary brg-btn-sm"
                       onClick={handleReset}
-                      disabled={disabled}
+                      disabled={disabled || isActionBusy}
                     >
                       {mode === 'logo'
                         ? 'Upload New Logo'
@@ -1385,20 +1689,161 @@ export function BRGCertificateUpload({
                       type="button"
                       className="brg-btn brg-btn-secondary brg-btn-sm"
                       onClick={() => setShowInspectModal(true)}
+                      disabled={isActionBusy}
                     >
                       {isBrandMode ? 'Inspect Preview' : 'Inspect Certificate'}
                     </button>
                     <button
                       type="button"
                       className="brg-btn brg-btn-danger brg-btn-sm"
-                      onClick={() => void handleRemoveUploaded()}
-                      disabled={removing || disabled}
+                      onClick={handleRemoveUploaded}
+                      disabled={isActionBusy || disabled}
                     >
                       {removing ? 'Removing...' : 'Remove File'}
                     </button>
                   </div>
                 </motion.div>
               )}
+            </motion.div>
+          )}
+
+          {isShredderStage && recoverableDoc && (
+            <motion.div
+              key="stage-shredder"
+              className="brg-s2-theater"
+              initial={{ opacity: 0.95 }}
+              animate={{ opacity: 1 }}
+              exit={{ opacity: 0, transition: { duration: 0.2 } }}
+            >
+              <BRGCertificateShredderTheater
+                phase={shredderPhase}
+                snapshot={recoverableDoc.shredderSnapshot}
+              />
+
+              <motion.div
+                className={`brg-stored-card${stage === 'stage2_removed' ? ' is-removed' : ''}`}
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                transition={{ duration: 0.3, ease: [0.22, 1, 0.36, 1] }}
+              >
+                <div className={`brg-stored-kicker${stage === 'stage2_removed' ? ' is-removed' : ''}`}>
+                  <span className={`brg-stored-dot${stage === 'stage2_removed' ? ' is-removed' : ''}`} />
+                  <span>
+                    {stage === 'stage2_shredding'
+                      ? 'PROCESSING DOCUMENT REMOVAL...'
+                      : stage === 'stage2_restoring'
+                        ? 'RESTORING ORIGINAL DOCUMENT...'
+                        : 'DOCUMENT REMOVED'}
+                  </span>
+                </div>
+
+                {stage === 'stage2_removed' ? (
+                  <>
+                    <div className="brg-stored-grid">
+                      <div className="brg-stored-row">
+                        <span className="brg-stored-row-label">Removed File</span>
+                        <span className="brg-stored-row-value">{recoverableDoc.shredderSnapshot.displayName}</span>
+                      </div>
+                      <div className="brg-stored-row">
+                        <span className="brg-stored-row-label">Category</span>
+                        <span className="brg-stored-row-value">{recoverableDoc.categoryLabel}</span>
+                      </div>
+                      <div className="brg-stored-row">
+                        <span className="brg-stored-row-label">Status</span>
+                        <span className="brg-badge is-removed">Document Removed</span>
+                      </div>
+                    </div>
+
+                    <div className="brg-stored-note">
+                      {recoveryExpired
+                        ? 'The temporary recovery window has expired. Upload a new file to continue.'
+                        : 'The original uploaded file is temporarily preserved in your BRG recovery bin. Click Undo to reconstruct and restore the exact original document.'}
+                    </div>
+
+                    <div className="brg-stored-actions">
+                      <button
+                        type="button"
+                        className="brg-btn brg-btn-primary brg-btn-sm"
+                        onClick={() => void handleUndoRemove()}
+                        disabled={isActionBusy || disabled || recoveryExpired}
+                      >
+                        Undo
+                      </button>
+                      <button
+                        type="button"
+                        className="brg-btn brg-btn-secondary brg-btn-sm"
+                        onClick={handleReset}
+                        disabled={isActionBusy || disabled}
+                      >
+                        {mode === 'logo'
+                          ? 'Upload New Logo'
+                          : mode === 'banner'
+                            ? 'Upload New Banner'
+                            : 'Upload Another Certificate'}
+                      </button>
+
+                      {!confirmPermanentDelete ? (
+                        <button
+                          type="button"
+                          className="brg-btn brg-btn-danger brg-btn-sm"
+                          onClick={() => setConfirmPermanentDelete(true)}
+                          disabled={isActionBusy || disabled}
+                        >
+                          Delete Permanently
+                        </button>
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            className="brg-btn brg-btn-danger brg-btn-sm"
+                            onClick={() => void handlePermanentDelete()}
+                            disabled={isActionBusy || disabled}
+                          >
+                            {permanentDeleting ? 'Deleting...' : 'Confirm Permanent Delete'}
+                          </button>
+                          <button
+                            type="button"
+                            className="brg-btn brg-btn-secondary brg-btn-sm"
+                            onClick={() => setConfirmPermanentDelete(false)}
+                            disabled={isActionBusy}
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <div className="brg-stored-grid">
+                      <div className="brg-stored-row">
+                        <span className="brg-stored-row-label">Document</span>
+                        <span className="brg-stored-row-value">{recoverableDoc.shredderSnapshot.displayName}</span>
+                      </div>
+                      <div className="brg-stored-row">
+                        <span className="brg-stored-row-label">Operation</span>
+                        <span className="brg-mono" style={{ fontSize: 12 }}>
+                          {stage === 'stage2_restoring'
+                            ? 'Reconstructing original certificate...'
+                            : 'Shredding preview into archival strips...'}
+                        </span>
+                      </div>
+                    </div>
+
+                    <div className="brg-stored-note">
+                      {stage === 'stage2_restoring'
+                        ? 'Reversing trimmer rollers and restoring your exact original document record.'
+                        : 'Other document actions are paused while the document moves into the recoverable disposal bin.'}
+                    </div>
+
+                    <div className="brg-stored-actions">
+                      <button type="button" className="brg-btn brg-btn-secondary brg-btn-sm" disabled>
+                        {stage === 'stage2_restoring' ? 'Restoring...' : 'Processing...'}
+                      </button>
+                    </div>
+                  </>
+                )}
+              </motion.div>
             </motion.div>
           )}
         </AnimatePresence>

@@ -3,6 +3,79 @@
   "name": "Explain how this project works",
   "createdAt": "2026-12-07T15:29:41.391Z",
   "filename": "852fd19b-e422-4f80-85dc-5a4b804c0bab.json",
-  "geminiStarted": false,
-  "messages": []
+  "geminiStarted": true,
+  "messages": [
+    {
+      "id": "2d40e1aa-f345-4976-8cca-5ea8d5696907",
+      "role": "user",
+      "content": "Explain how this project works",
+      "status": "pending",
+      "model": "gemini-3.8-flash-high",
+      "client_type": "gemini-bridge",
+      "parent_message_id": null,
+      "created_at": "2026-12-07T15:30:35.556Z",
+      "sender": "ios",
+      "is_cancelled": false
+    },
+    {
+      "id": "740cf87a-7165-412c-b875-7e8203210f99",
+      "role": "agent",
+      "content": "This project (**BOARDRANK GLOBAL**) is an npm workspaces monorepo migrating an existing static business-discovery & rankings website into a **React 18 + TypeScript + Vite** frontend paired with an **Express + TypeScript** backend ([package.json](https://github.com/vinaysahu-11/boardrankglobal/blob/main/package.json), [README.md](https://github.com/vinaysahu-11/boardrankglobal/blob/main/README.md)).\n\n### 1. Workspace & Scripts\n- **`npm run dev`** (root [package.json](https://github.com/vinaysahu-11/boardrankglobal/blob/main/package.json)) uses `concurrently` to start:\n  - `frontend` via Vite (`http://localhost:5173`)\n  - `backend` via `ts-node` (`http://localhost:4000`)\n- **`npm run build`** runs `tsc -b && vite build` in `frontend/` and `tsc` in `backend/`.\n\n---\n\n### 2. Frontend Architecture (`frontend/`)\nThe frontend uses a **hybrid React + preserved legacy DOM/script** pattern so the original layout and interactive widgets run inside a React shell ([App.tsx](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/App.tsx)):\n\n1. **Entry & Intro Gate** ([index.html](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/index.html), [main.tsx](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/main.tsx), [App.tsx](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/App.tsx#L65-L150)):\n   - `App` sets up `BrowserRouter` (`/` renders `HomePage`; all other routes redirect to `/`).\n   - On initial load, [`BRGIntro`](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/components/intro/BRGIntro.tsx) renders a full-screen 9-second, 7-cue typographic intro synced with `/assets/audio/brg-cinematic-intro-1126.mp3` (with mute/enable sound and Skip/Replay controls, plus immediate completion when `prefers-reduced-motion: reduce` is set).\n   - While the intro is active, the underlying homepage container is `inert` and `homepageReady` stays `false`; once `completeIntro` runs, `HomePage` mounts and focus moves to `.hero-headline`.\n\n2. **Preserved Page Markup + Portal Mount** ([LegacyMarkup.ts](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/components/LegacyMarkup.ts), [App.tsx](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/App.tsx#L31-L63)):\n   - `HomePage` injects HTML strings (`topChromeMarkup`, `headerMarkup`, `mainMarkup`, `footerMarkup`, `modalMarkup`) styled by [style.css](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/public/css/style.css).\n   - These sections cover `#hero`, `#rankings`, `#reach`, `#how-it-works`, `#visibility-cta`, the footer, the company inspection drawer, command palette, language picker modal, and the 3-step business profile wizard modal.\n   - Inside `mainMarkup`, `<div id=\"taxonomy-book-root\"></div>` ([LegacyMarkup.ts](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/components/LegacyMarkup.ts#L179)) serves as a mount target where React portals `<TaxonomyBook />`.\n\n3. **Interactive 3D Business Taxonomy Book** ([TaxonomyBook.tsx](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/components/TaxonomyBook.tsx), [BookScene.ts](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/components/taxonomy-book/BookScene.ts), [bookData.ts](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/components/taxonomy-book/bookData.ts)):\n   - Built with Three.js (`BookScene`) on a WebGL canvas with pointer drag-to-turn pages, arrow-key and button navigation, mobile left/right page switching, an index drawer, per-spread theme variables, and page-flip audio (`/assets/audio/dragon-studio-flipping-book-page-499646.mp3`).\n   - Renders 24 spreads total: an introduction spread, 22 industry spreads, and a back cover ([bookData.ts](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/components/taxonomy-book/bookData.ts#L300-L301)).\n\n4. **Legacy Interactive Engine & Canvas2D Globe** ([App.tsx](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/App.tsx#L40-L47)):\n   - `HomePage` dynamically injects two non-module scripts after mounting:\n     1. [geospatial-globe.js](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/public/js/geospatial-globe.js): Draws the `#hero-globe-canvas` Canvas2D 3D spherical globe using continent polygons, 10 global hubs, great-circle arcs, drag-to-rotate inertia, and synchronized floating company highlight cards.\n     2. [main.js](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/public/js/main.js): Initializes the self-contained client engine—including its bundled demo datasets (leaderboard, sovereign markets, taxonomy sectors, sponsor tiers), i18n registry (`I18N_REGISTRY` with 100+ language entries and RTL support), leaderboard/market filters, company inspection drawer, profile submission wizard, `Ctrl/Cmd+K` command palette, `NumberCounter`, and `SoundFX`.\n   - Note: `frontend/public/` also contains unreferenced legacy files ([data.js](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/public/js/data.js), [i18n.js](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/public/js/i18n.js), [globe.js](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/public/js/globe.js), and `frontend/public/album/`) that are not loaded by `index.html` or `App.tsx`.\n\n---\n\n### 3. Backend Architecture (`backend/`)\n- Minimal **Express 5** server ([server.ts](https://github.com/vinaysahu-11/boardrankglobal/blob/main/backend/src/server.ts)) configured with `helmet`, `cors`, `express.json()`, and `dotenv/config` on `PORT || 4000`.\n- Currently exposes `GET /api/health` ([health.ts](https://github.com/vinaysahu-11/boardrankglobal/blob/main/backend/src/routes/health.ts), [healthController.ts](https://github.com/vinaysahu-11/boardrankglobal/blob/main/backend/src/controllers/healthController.ts)), returning `{ status: 'ok', service: 'boardrank-global-backend' }`, along with JSON 404 and 500 error middleware ([errorHandler.ts](https://github.com/vinaysahu-11/boardrankglobal/blob/main/backend/src/middleware/errorHandler.ts)).\n- The frontend does not call any `/api` endpoints yet; all rankings, markets, and taxonomy data are currently served from in-browser demo data.",
+      "status": "completed",
+      "model": "gemini-3.8-flash-high",
+      "client_type": "gemini-bridge",
+      "parent_message_id": "2d40e1aa-f345-4976-8cca-5ea8d5696907",
+      "created_at": "2026-12-07T15:31:27.299Z",
+      "sender": "macOS",
+      "is_cancelled": false
+    },
+    {
+      "id": "c020233c-67ec-45c7-8e1c-13e6ed4858f9",
+      "role": "user",
+      "content": "BRG – CINEMATIC DOCUMENT SHREDDER & UNDO ANIMATION\n\nBuild a completely functional, premium document removal and restoration animation for the existing BRGCertificateUpload component.\n\nUse the attached visual storyboard as the primary visual reference.\n\n1. REMOVE BUTTON INTERACTION\n\nWhen the user clicks the existing Remove button:\n\n1. Disable other document actions temporarily.\n2. The document preview should remain visible.\n3. A realistic BRG-branded paper trimmer machine enters from the left/top.\n4. The trimmer aligns itself with the certificate.\n5. Its metallic cutting roller begins rotating.\n6. The certificate gradually moves through the machine.\n7. The paper is visually divided into thin vertical strips.\n8. Each paper strip moves towards the right side.\n9. A physical dustbin appears on the right with its lid open.\n10. All paper strips fly into the open dustbin.\n11. The bin lid closes smoothly.\n\nUse realistic paper movement, shadows, depth and motion trails.\n\n2. DELETED STATE\n\nAfter all paper strips enter the bin:\n\n- Remove the certificate preview from the active document slot.\n- Show an empty document placeholder.\n- Display \"Document Removed\".\n- Display an Undo button.\n- Keep the deleted document data temporarily available for restoration.\n\nDo not permanently delete the actual uploaded document during this animation.\n\n3. UNDO ANIMATION\n\nWhen the user clicks Undo:\n\n1. The dustbin lid opens.\n2. Paper strips rise out of the bin.\n3. Strips travel back towards the trimmer.\n4. The trimmer reverses its cutting movement.\n5. Paper strips align and reconstruct the original certificate.\n6. The original certificate preview is restored.\n7. The trimmer exits.\n8. The dustbin returns to its resting position.\n\nDisplay \"Document Restored Successfully\".\n\nThe restored document must be the exact original file, not a newly generated or modified file.\n\n4. VISUAL DESIGN\n\nBRG premium identity:\n\n- Deep forest green.\n- Warm off-white.\n- Terracotta accents.\n- Metallic silver trimmer.\n- Realistic paper texture.\n- Physical dustbin with opening lid.\n- Premium shadows and 3D depth.\n\nThe trimmer should look like a professional office paper shredder, with visible rollers and a cutting mechanism.\n\nAvoid cartoon illustrations and cheap generic animations.\n\n5. TECHNICAL REQUIREMENTS\n\n- React + TypeScript.\n- Use existing Framer Motion.\n- Use SVG/CSS for paper strips and cutting effects.\n- Keep animation responsive.\n- Avoid layout shifts.\n- Support reduced-motion preferences.\n- Preserve actual file identity and preview.\n- Prevent multiple Remove/Undo clicks during transitions.\n\n6. DATA SAFETY\n\nIMPORTANT:\n\nThe animation must not destroy the original uploaded file.\n\nRemove should first animate a temporary visual deletion, then move the document into a recoverable deleted state.\n\nOnly perform permanent backend deletion after an explicit separate confirmation or when the recovery policy expires.\n\nUndo must restore the exact original document record and preview.\n\nIf the backend cannot restore a deleted file, do not permanently delete it before Undo is no longer available.\n\n7. INTEGRATION\n\nModify the existing BRGCertificateUpload component.\n\nReplace its current Remove interaction with this new animation.\n\nDo not create a disconnected demo.\n\nPreserve the existing upload animation, certificate preview, folder animation and backend upload functionality.\n\nBuild the complete feature and run the project locally.\n\nDo not run a test suite or create a test-report phase.\n\nFINAL RESULT:\n\nClick Remove → Trimmer cuts certificate → Paper strips fly into open right-side dustbin → Document Removed → Click Undo → Paper comes out → Certificate reconstructs → Original document is restored.",
+      "status": "pending",
+      "model": "gemini-4-hydrogen-high",
+      "client_type": "gemini-bridge",
+      "parent_message_id": null,
+      "created_at": "2026-12-07T15:35:32.083Z",
+      "sender": "ios",
+      "is_cancelled": false
+    },
+    {
+      "id": "f4896dbe-e369-4a3c-ae9a-8fe425bd0854",
+      "role": "agent",
+      "content": "I cannot complete this task as specified because the existing feature it asks to modify is not present in this repository (`vinaysahu-11/boardrankglobal`, branch `main`), and creating a standalone replacement would violate the requirement **\"Do not create a disconnected demo.\"**\n\n### Gaps Found in the Workspace\n\n1. **Missing `BRGCertificateUpload` component & upload/folder animations**\n   - Searching across `frontend/` and `backend/` finds no `BRGCertificateUpload` component, no certificate preview UI, and no folder or upload animation.\n   - `frontend/src/components/` currently contains only [LegacyMarkup.ts](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/components/LegacyMarkup.ts), [TaxonomyBook.tsx](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/components/TaxonomyBook.tsx) (plus `taxonomy-book/`), and [BRGIntro.tsx](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/components/intro/BRGIntro.tsx).\n   - [App.tsx](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/src/App.tsx) only renders `BRGIntro`, `HomePage` (`LegacyMarkup` + `TaxonomyBook`), and redirects `*` to `/`.\n\n2. **Missing `framer-motion` dependency**\n   - The prompt specifies **\"Use existing Framer Motion\"**, but `framer-motion` is not listed in [frontend/package.json](https://github.com/vinaysahu-11/boardrankglobal/blob/main/frontend/package.json) or the root [package.json](https://github.com/vinaysahu-11/boardrankglobal/blob/main/package.json).\n\n3. **Missing backend upload/deletion endpoints**\n   - The prompt requires preserving **\"backend upload functionality\"** and delaying permanent backend deletion until confirmation or policy expiry, but [server.ts](https://github.com/vinaysahu-11/boardrankglobal/blob/main/backend/src/server.ts) only mounts [health.ts](https://github.com/vinaysahu-11/boardrankglobal/blob/main/backend/src/routes/health.ts) (`GET /api/health`).\n\n4. **Missing attached visual storyboard**\n   - The prompt references **\"Use the attached visual storyboard as the primary visual reference\"**, which was not included in the request.\n\n### How would you like to proceed?\n- If `BRGCertificateUpload` exists in another branch or repository, please push/merge it here first (and attach the visual storyboard if you want me to match it closely).\n- Or, if you'd like me to **build the full feature from scratch** (installing `framer-motion`, creating `BRGCertificateUpload` with upload/preview/folder states, adding backend upload + soft-delete/restore/permanent-delete API routes, wiring it into the app, and implementing the shredder & undo animation), let me know where in the UI it should be integrated.",
+      "status": "completed",
+      "model": "gemini-4-hydrogen-high",
+      "client_type": "gemini-bridge",
+      "parent_message_id": "c020233c-67ec-45c7-8e1c-13e6ed4858f9",
+      "created_at": "2026-12-07T15:35:49.466Z",
+      "sender": "macOS",
+      "is_cancelled": false
+    },
+    {
+      "id": "36e54655-b930-4408-be6e-04390c41c4ca",
+      "role": "user",
+      "content": "ye whi hai",
+      "status": "cancelled",
+      "model": "gemini-4-hydrogen-high",
+      "client_type": "gemini-bridge",
+      "parent_message_id": null,
+      "created_at": "2026-12-07T15:36:59.734Z",
+      "sender": "ios",
+      "is_cancelled": true
+    },
+    {
+      "id": "4038ef02-bfb0-4091-a0a2-791604e416c9",
+      "role": "user",
+      "content": "now chek and work",
+      "status": "pending",
+      "model": "gemini-4-hydrogen-high",
+      "client_type": "gemini-bridge",
+      "parent_message_id": null,
+      "created_at": "2026-12-07T15:52:26.886Z",
+      "sender": "ios",
+      "is_cancelled": false
+    }
+  ]
 }

@@ -8,6 +8,7 @@ import {
 } from '../middleware/auth'
 import { recordAuditLog } from '../services/auditService'
 import { settleEndedAuction, syncAuctionLifecycle } from '../services/auctionEngine'
+import { purgeExpiredSoftDeletedAssets } from '../services/documentRecoveryService'
 import { createNotification } from '../services/notificationService'
 import {
   authorizeOrChargePayment,
@@ -383,6 +384,7 @@ router.patch('/businesses/:id', requireAdminRoles('SUPER_ADMIN', 'BUSINESS_MODER
 
 router.get('/verifications', requireAdminRoles('SUPER_ADMIN', 'BUSINESS_MODERATOR'), (req, res) => {
   const db = getDb()
+  purgeExpiredSoftDeletedAssets(db)
   const status = String(req.query.status || '').trim()
   const filter = status ? 'WHERE b.verification_status = ?' : ''
   const params = status ? [status] : []
@@ -406,6 +408,7 @@ router.get('/verifications', requireAdminRoles('SUPER_ADMIN', 'BUSINESS_MODERATO
       SELECT d.*, ru.full_name AS reviewer_name
       FROM business_documents d
       LEFT JOIN users ru ON ru.id = d.reviewer_user_id
+      WHERE d.deleted_at IS NULL
       ORDER BY d.created_at DESC
     `)
     .all()
@@ -461,7 +464,7 @@ router.post('/verifications/:businessId/decision', requireAdminRoles('SUPER_ADMI
     tx.prepare(`
       UPDATE business_documents
       SET review_status = ?, reviewer_user_id = ?, review_notes = ?, reviewed_at = ?
-      WHERE business_id = ? AND review_status IN ('pending', 'info_requested')
+      WHERE business_id = ? AND deleted_at IS NULL AND review_status IN ('pending', 'info_requested')
     `).run(rule.docStatus, req.authUser!.id, notes, now, String(req.params.businessId))
 
     createNotification(

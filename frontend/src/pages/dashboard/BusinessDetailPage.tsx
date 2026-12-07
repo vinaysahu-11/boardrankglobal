@@ -287,7 +287,7 @@ export default function BusinessDetailPage() {
                     prev
                       ? {
                           ...prev,
-                          documents: [doc, ...(prev.documents || [])],
+                          documents: [doc, ...(prev.documents || []).filter((d: any) => d.id !== doc.id)],
                         }
                       : prev,
                   )

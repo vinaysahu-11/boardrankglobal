@@ -14,6 +14,7 @@ import dashboardRouter from './routes/dashboard'
 import healthRouter from './routes/health'
 import publicRouter from './routes/public'
 import { syncAuctionLifecycle } from './services/auctionEngine'
+import { purgeExpiredSoftDeletedAssets } from './services/documentRecoveryService'
 
 export function createApp() {
   const db = getDb()
@@ -68,11 +69,16 @@ export function createApp() {
 if (require.main === module) {
   const app = createApp()
 
-  // Periodic server-authoritative auction close & placement expiration sweep
+  // Periodic server-authoritative auction close, placement & soft-deleted document expiration sweep
   const sweepTimer = setInterval(() => {
     void syncAuctionLifecycle().catch((err) => {
       console.error('Auction lifecycle sweep failed:', err)
     })
+    try {
+      purgeExpiredSoftDeletedAssets()
+    } catch (err) {
+      console.error('Soft-deleted asset sweep failed:', err)
+    }
   }, 15_000)
   sweepTimer.unref()
 
