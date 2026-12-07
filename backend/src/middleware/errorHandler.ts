@@ -8,12 +8,16 @@ export function notFoundHandler(request: Request, response: Response): void {
 }
 
 export function errorHandler(
-  error: Error,
+  error: Error & { status?: number; statusCode?: number; type?: string },
   _request: Request,
   response: Response,
   _next: NextFunction,
 ): void {
-  response.status(500).json({
-    error: error.message || 'Internal Server Error',
+  const status = error.status || error.statusCode || (error.type === 'entity.too.large' ? 413 : 500)
+  response.status(status).json({
+    error:
+      error.type === 'entity.too.large'
+        ? 'Uploaded certificate exceeds the 10 MB size limit.'
+        : error.message || 'Internal Server Error',
   })
 }

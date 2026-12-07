@@ -58,7 +58,7 @@ export const headerMarkup = `<header class="brg-header" role="banner">
         </button>
 
         <!-- Log In -->
-        <a href="#login" class="btn-nav-login" data-i18n="nav_login">Log In</a>
+        <a href="/login" class="btn-nav-login" data-i18n="nav_login">Log In</a>
 
         <!-- Primary CTA: "Get Ranked" -->
         <button class="btn-primary-cta trigger-profile-wizard" data-i18n="nav_get_ranked">
